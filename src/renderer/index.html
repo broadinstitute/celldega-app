@@ -6,8 +6,9 @@
   connect-src needs https: for direct remote datasets, and data: because the
   celldega bundle inlines parquet-wasm as a base64 data URI.
   'wasm-unsafe-eval' lets that module instantiate; blob: covers deck.gl workers.
-  Celldega 0.28's bundled numcodecs Zstd/Blosc bindings also construct JavaScript
-  wrapper functions, requiring 'unsafe-eval' to read Matrix/AnnData Zarr stores.
+  Celldega's bundled numcodecs Zstd/Blosc bindings also construct JavaScript
+  wrapper functions, requiring 'unsafe-eval' to read Matrix/AnnData Zarr stores
+  (still the case at 0.30.0: without it those chunks fail to decode).
   Scripts still load only from this loopback app; Node integration stays off.
 -->
 <meta http-equiv="Content-Security-Policy" content="
@@ -66,6 +67,32 @@
         <div class="card-grid" id="recents_grid"></div>
       </section>
 
+      <!-- The guided demo of Celldega's documentation. A picture until its
+           play button is pressed; the Landscape loads then (guided_demo.mjs). -->
+      <section class="section" id="demo_section">
+        <div class="section-head">
+          <h2>Guided demo</h2>
+          <button class="linkish" id="btn_demo_open" hidden>Open full size</button>
+        </div>
+        <p class="section-note">
+          A two-minute tour of a Landscape, from a whole kidney section down to
+          single transcripts. Pause it at any point to explore for yourself.
+          Pressing play streams the dataset from GitHub.
+        </p>
+        <div class="demo-stage" id="demo_stage">
+          <button class="demo-poster" id="btn_demo_play" type="button"
+                  aria-label="Play the guided demo of the Atera kidney Landscape">
+            <img src="./demo_poster.jpg" alt="" width="1014" height="550">
+            <svg class="demo-play" viewBox="-50 -50 100 100" width="96" height="96" aria-hidden="true">
+              <circle r="45"></circle>
+              <path d="M-15,-22 l 40,22 l -40,22 z"></path>
+            </svg>
+          </button>
+          <div id="demo_view" hidden></div>
+        </div>
+        <div id="demo_status" class="banner banner-error" role="status" hidden></div>
+      </section>
+
       <section class="section">
         <div class="section-head">
           <h2>Example datasets</h2>
@@ -113,6 +140,10 @@
                 title="Colour cells by a categorical annotation from a local .h5ad">
           Attach AnnData…
         </button>
+        <button class="btn btn-ghost" id="btn_clerk" aria-pressed="false"
+                title="Ask Clerk, Celldega's AI tool, about what this window shows. It asks Claude through your own Claude login.">
+          Ask Clerk
+        </button>
         <button class="btn btn-ghost" id="btn_new_window_view"
                 title="Open another window — independent, with its own dataset">
           Open New Window
@@ -125,7 +156,7 @@
 
       <div class="overlay" id="viewer_status" hidden>
         <div class="overlay-card">
-          <div class="spinner" id="status_spinner"></div>
+          <img class="loading-mark" id="status_spinner" src="./celldega-logo.svg" alt="">
           <div class="overlay-text" id="status_text">Loading…</div>
           <div class="overlay-sub" id="status_sub"></div>
           <button class="btn btn-ghost" id="status_dismiss" hidden>Back</button>
@@ -256,7 +287,7 @@
       </div>
       <div class="overlay" id="yb_status" hidden>
         <div class="overlay-card">
-          <div class="spinner" id="yb_spinner"></div>
+          <img class="loading-mark" id="yb_spinner" src="./celldega-logo.svg" alt="">
           <div class="overlay-text" id="yb_status_text">Loading…</div>
           <div class="overlay-sub" id="yb_status_sub"></div>
         </div>
@@ -276,6 +307,14 @@
       </div>
       <div class="toolbar-right">
         <div class="pill-row" id="cgm_pills"></div>
+        <button class="btn btn-ghost" id="btn_cgm_clerk" hidden
+                title="Show the Clerk conversation beside these views">
+          Clerk in this window
+        </button>
+        <button class="btn btn-ghost" id="btn_cgm_ask_clerk" aria-pressed="false" hidden
+                title="Ask Clerk, Celldega's AI tool, about this Clustergram. It asks Claude through your own Claude login.">
+          Ask Clerk
+        </button>
         <button class="btn btn-ghost" id="btn_cgm_link" hidden>Link in this window</button>
         <button class="btn btn-ghost" id="btn_cgm_separate" hidden>Separate window</button>
         <button class="btn btn-ghost" id="btn_cgm_export" hidden>Save Matrix…</button>
@@ -294,9 +333,61 @@
       </div>
       <div class="overlay" id="cgm_status" hidden>
         <div class="overlay-card">
-          <div class="spinner" id="cgm_spinner"></div>
+          <img class="loading-mark" id="cgm_spinner" src="./celldega-logo.svg" alt="">
           <div class="overlay-text" id="cgm_status_text">Loading…</div>
           <div class="overlay-sub" id="cgm_status_sub"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Clerk: a saved conversation. A third pane beside the views it is about,
+       or a window of its own that reaches them through the dataset's scope. -->
+  <section id="clerk_view" class="viewer" hidden>
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <button class="btn btn-ghost" id="btn_clerk_back" title="All datasets">←</button>
+        <div class="toolbar-title">
+          <strong id="clerk_label">Clerk</strong>
+          <span class="toolbar-detail" id="clerk_detail"></span>
+        </div>
+      </div>
+      <div class="toolbar-right">
+        <div class="pill-row" id="clerk_pills"></div>
+        <button class="btn btn-ghost" id="btn_clerk_separate" hidden
+                title="Move the conversation to a window of its own">
+          Separate window
+        </button>
+        <button class="btn btn-ghost" id="btn_clerk_stop" hidden
+                title="Stop answering this question">
+          Stop
+        </button>
+        <button class="btn btn-ghost" id="btn_clerk_new" hidden
+                title="Start a new conversation (this one is cleared: Save keeps it)">
+          New
+        </button>
+        <button class="btn btn-ghost" id="btn_clerk_close" hidden
+                title="Close Clerk" aria-label="Close Clerk">×</button>
+      </div>
+    </div>
+    <div id="clerk_message" class="banner banner-info" role="status" hidden>
+      <span id="clerk_message_text"></span>
+      <button class="linkish" id="btn_clerk_views">Open the views</button>
+    </div>
+    <div class="canvas-wrap">
+      <div id="clerk_scroll">
+        <div id="clerk_panel"></div>
+      </div>
+      <div class="overlay" id="clerk_status" hidden>
+        <div class="overlay-card">
+          <img class="loading-mark" id="clerk_spinner" src="./celldega-logo.svg" alt="">
+          <div class="overlay-text" id="clerk_status_text">Loading…</div>
+          <div class="overlay-sub" id="clerk_status_sub"></div>
+          <div class="overlay-actions" id="clerk_status_actions" hidden>
+            <button class="btn btn-primary" id="btn_clerk_runtime" hidden>Set up the analysis runtime…</button>
+            <button class="btn btn-ghost" id="btn_clerk_install" hidden>About Claude Code</button>
+            <button class="btn btn-ghost" id="btn_clerk_retry" hidden>Check again</button>
+          </div>
         </div>
       </div>
     </div>

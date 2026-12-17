@@ -52,6 +52,8 @@ contextBridge.exposeInMainWorld('celldega_app', {
   pick_clustergram: () => ipcRenderer.invoke('pick_clustergram'),
   export_clustergram: (key) => ipcRenderer.invoke('export_clustergram', key),
   open_clustergram_window: (spec) => ipcRenderer.invoke('open_clustergram_window', spec),
+  // A built-in example, by id, in a window of its own
+  open_gallery_window: (options) => ipcRenderer.invoke('open_gallery_window', options),
   open_landscape: (options) => ipcRenderer.invoke('open_landscape', options),
   open_yearbook: (options) => ipcRenderer.invoke('open_yearbook', options),
   save_signature_table: (options) => ipcRenderer.invoke('save_signature_table', options),
@@ -78,6 +80,26 @@ contextBridge.exposeInMainWorld('celldega_app', {
   // Menu-driven actions arrive here
   on_menu_action: (handler) => {
     ipcRenderer.on('menu_action', (_event, action) => handler(action))
+  },
+
+  // Clerk, asked live: this window's Clerk host (see src/clerk_sessions.js).
+  // Main knows which window is calling, so nothing here names one.
+  clerk: {
+    start: () => ipcRenderer.invoke('clerk_start'),
+    status: () => ipcRenderer.invoke('clerk_status'),
+    // Ask the host again whether the Claude CLI is there and signed in
+    refresh: () => ipcRenderer.invoke('clerk_refresh'),
+    ask: (payload) => ipcRenderer.invoke('clerk_ask', payload),
+    resume: (payload) => ipcRenderer.invoke('clerk_continue', payload),
+    // This window's answer to its host's request for one of its views
+    reply: (payload) => ipcRenderer.invoke('clerk_reply', payload),
+    reset: () => ipcRenderer.invoke('clerk_reset'),
+    stop: () => ipcRenderer.invoke('clerk_stop'),
+    close: () => ipcRenderer.invoke('clerk_close'),
+    save_conversation: (conversation) => ipcRenderer.invoke('clerk_save_conversation', conversation),
+    on_event: (handler) => {
+      ipcRenderer.on('clerk_event', (_event, event) => handler(event))
+    },
   },
 
   // obs_app -- application state owned by the main process.

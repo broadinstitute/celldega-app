@@ -19,6 +19,8 @@ const obs_app = require('./obs_app')
 const anndata_reader = require('./anndata_reader')
 const python_worker = require('./python_worker')
 const analysis_jobs = require('./analysis_jobs')
+const clerk_sessions = require('./clerk_sessions')
+const { unpacked } = require('./packaged_path')
 const clustergram_store = require('./clustergram_store')
 const local_source = require('./data_sources/local_source')
 const http_source = require('./data_sources/http_source')
@@ -92,6 +94,22 @@ const DEMO_DATASETS = [
     label: 'Tabula Sapiens — linked Landscape + Clustergram',
     detail: 'UMAP + cell-type marker dot plot · linked selections',
     gallery_id: 'tabula_sapiens_linked',
+  },
+  // `separate_label` names an example's other way of opening (see
+  // open_gallery_separate in the renderer).
+  {
+    label: 'Atera Kidney — Clerk case',
+    detail: 'A saved conversation with Clerk about the kidney’s cell types · Landscape + Clustergram',
+    gallery_id: 'clerk_atera_kidney',
+    meta: 'Streamed from GitHub and Hugging Face · no Python or Claude',
+    separate_label: 'Clerk in a separate window',
+  },
+  {
+    label: 'Colon Cancer — group Landscape',
+    detail: 'Xenium V1 · three sections side by side under one camera',
+    gallery_id: 'crc_group_landscape',
+    meta: 'Streamed from GitHub',
+    separate_label: 'Separate window',
   },
 ]
 
@@ -187,7 +205,8 @@ const create_window = (options = {}) => {
   const main_window = new BrowserWindow({
     width: options.width || 1440,
     height: options.height || 940,
-    minWidth: 900,
+    // A window opened for one narrow pane may be narrower than a viewer's
+    minWidth: Math.min(900, options.width || 900),
     minHeight: 600,
     ...(offset ? { x: offset[0] + 32, y: offset[1] + 32 } : {}),
     backgroundColor: '#ffffff',
@@ -208,7 +227,11 @@ const create_window = (options = {}) => {
   main_window.on('closed', () => {
     windows.delete(window_id)
     obs_app.remove_window(window_id)
+    // Its Clerk host, and the model call it may be waiting for, end with it
+    clerk_sessions.close(window_id)
   })
+  // A page that crashed can no longer answer its host
+  main_window.webContents.on('render-process-gone', () => clerk_sessions.close(window_id))
 
   main_window.once('ready-to-show', () => main_window.show())
 
@@ -618,7 +641,7 @@ const register_ipc = () => {
     return analysis_jobs.run({
       operation: 'preprocess',
       python: found.command,
-      script: path.join(__dirname, '..', 'python', 'preprocess.py'),
+      script: unpacked(path.join(__dirname, '..', 'python', 'preprocess.py')),
       output_dir: output,
       request: { source, output, tile_size, image_tile_layer },
     })
@@ -718,6 +741,25 @@ const register_ipc = () => {
       view_type: 'clustergram', scope_id: spec.scope_id || null,
       label: spec.label, clustergram: spec,
     })
+    return { ok: true, window_id: win.__celldega_window_id }
+  })
+
+  // A built-in example in a window of its own. Like the Clustergram and
+  // Yearbook windows, it is told what to show through its obs_app state and
+  // works out the rest itself (open_gallery_demo in the renderer).
+  ipcMain.handle('open_gallery_window', async (_event, options) => {
+    const { gallery, width, height } = options || {}
+    if (typeof gallery !== 'string' || !/^[a-z0-9_]{1,64}$/.test(gallery)) {
+      return { ok: false, error: 'Unknown example' }
+    }
+    const work_area = screen.getPrimaryDisplay().workAreaSize
+    const fit = (value, fallback, smallest, available) =>
+      Math.round(Math.min(Math.max(Number(value) || fallback, smallest), available - 40))
+    const win = create_window({
+      width: fit(width, 1440, 420, work_area.width),
+      height: fit(height, 940, 600, work_area.height),
+    })
+    obs_app.set_window(win.__celldega_window_id, { view_type: 'gallery', gallery })
     return { ok: true, window_id: win.__celldega_window_id }
   })
 
@@ -874,6 +916,50 @@ const register_ipc = () => {
 
   ipcMain.handle('obs_app_snapshot', async () => obs_app.snapshot())
 
+  // ---- Clerk ------------------------------------------------------------
+  //
+  // A window's Clerk host (see clerk_sessions.js). Which window is asking is
+  // taken from where the message came from, never from what it says: a window
+  // reaches its own host and no other.
+  const clerk_window = (event) => window_id_for(BrowserWindow.fromWebContents(event.sender))
+  const clerk_call = (channel, call) =>
+    ipcMain.handle(channel, async (event, payload) => {
+      const window_id = clerk_window(event)
+      if (!window_id) return { ok: false, error: 'No such window' }
+      return call(window_id, payload)
+    })
+
+  clerk_call('clerk_start', (window_id) => clerk_sessions.start(window_id))
+  clerk_call('clerk_status', (window_id) => clerk_sessions.status(window_id))
+  clerk_call('clerk_refresh', (window_id) => clerk_sessions.refresh(window_id))
+  clerk_call('clerk_ask', (window_id, payload) => clerk_sessions.ask(window_id, payload))
+  clerk_call('clerk_continue', (window_id, payload) => clerk_sessions.resume(window_id, payload || {}))
+  clerk_call('clerk_reply', (window_id, payload) => clerk_sessions.reply(window_id, payload || {}))
+  clerk_call('clerk_reset', (window_id) => clerk_sessions.reset(window_id))
+  clerk_call('clerk_stop', (window_id) => clerk_sessions.stop(window_id))
+  clerk_call('clerk_close', (window_id) => clerk_sessions.close(window_id))
+
+  // The conversation as a file, where the scientist chooses. Celldega reads it
+  // again in a notebook (Clerk.load_conversation), in a page (celldega.clerk)
+  // and in this panel's Open.
+  ipcMain.handle('clerk_save_conversation', async (event, conversation) => {
+    if (!conversation || !Array.isArray(conversation.messages)) {
+      return { ok: false, error: 'Nothing to save' }
+    }
+    const result = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
+      title: 'Save conversation',
+      defaultPath: 'clerk-conversation.json',
+      filters: [{ name: 'Clerk conversation', extensions: ['json'] }],
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    try {
+      await fsp.writeFile(result.filePath, JSON.stringify(conversation))
+      return { ok: true, path: result.filePath }
+    } catch (err) {
+      return { ok: false, error: err.message }
+    }
+  })
+
   ipcMain.handle('new_window', async () => {
     create_window()
     return true
@@ -930,6 +1016,19 @@ app.whenReady().then(async () => {
   // Long jobs write a request, a log and their output under here, so a job
   // directory is a complete record of what was asked for and what happened.
   analysis_jobs.set_jobs_root(path.join(app.getPath('userData'), 'jobs'))
+
+  // Clerk hosts use the same Python as the analysis features. Their events go
+  // to the window they belong to and no other: they carry screenshots.
+  const clerk_root = path.join(app.getPath('userData'), 'clerk')
+  clerk_sessions.configure({
+    discover: () => python_worker.discover(),
+    // Enrichr and PubMed results Clerk looked up, so a repeat does not ask again
+    cache_dir: path.join(clerk_root, 'lookup_cache'),
+    emit: (window_id, event) => {
+      const win = windows.get(window_id)
+      if (win && !win.isDestroyed()) win.webContents.send('clerk_event', event)
+    },
+  })
   analysis_jobs.set_listener((event) => {
     for (const win of windows.values()) {
       if (!win.isDestroyed()) win.webContents.send('job_event', event)
@@ -967,4 +1066,5 @@ app.on('will-quit', () => {
   if (server) server.close()
   python_worker.stop()
   analysis_jobs.stop_all()
+  clerk_sessions.stop_all()
 })

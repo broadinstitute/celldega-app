@@ -10,9 +10,14 @@ const { version } = require('./package.json')
 
 module.exports = {
   packagerConfig: {
-    asar: true,
-    // Reference screenshots and their development driver are not app assets.
-    ignore: [/^\/docs\/screenshots(?:\/|$)/, /^\/scripts\/capture_screenshots\.cjs$/],
+    // python/ is left outside the archive (in app.asar.unpacked): Python and
+    // uv read those files, and only Electron can read inside app.asar. See
+    // src/packaged_path.js.
+    asar: { unpackDir: 'python' },
+    // Reference screenshots and their development driver are not app assets,
+    // nor is bytecode compiled by whichever Python ran the scripts here.
+    ignore: [/^\/docs\/screenshots(?:\/|$)/, /^\/scripts\/capture_screenshots\.cjs$/,
+      /^\/python\/__pycache__(?:\/|$)/],
     name: 'Celldega',
     executableName: 'celldega',
     appBundleId: 'org.broadinstitute.celldega',

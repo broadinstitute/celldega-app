@@ -1,4 +1,4 @@
-"""Run with a Python environment containing the pinned celldega alpha."""
+"""Run with a Python environment containing the pinned celldega."""
 import importlib.util
 import tempfile
 import unittest

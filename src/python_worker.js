@@ -18,17 +18,19 @@
 
 const { spawn } = require('node:child_process')
 const uv_provision = require('./uv_provision')
+const { unpacked } = require('./packaged_path')
 const crypto = require('node:crypto')
 const path = require('node:path')
 const fsp = require('node:fs/promises')
 
-const WORKER_SCRIPT = path.join(__dirname, '..', 'python', 'worker.py')
+// Python runs this and uv reads the lockfile: the copies outside the app's archive
+const WORKER_SCRIPT = unpacked(path.join(__dirname, '..', 'python', 'worker.py'))
 
 // Every version of every package, resolved once at build time rather than at
 // each user's install time. Without it two users installing the same app
 // release can get different numpy versions, which is the sort of difference
 // that shows up as a subtly different result rather than an error.
-const REQUIREMENTS_LOCK = path.join(__dirname, '..', 'python', 'requirements.lock')
+const REQUIREMENTS_LOCK = unpacked(path.join(__dirname, '..', 'python', 'requirements.lock'))
 
 const RUNTIME_SCHEMA = 1
 
@@ -264,10 +266,12 @@ const discover = async () => {
 
   if (best) {
     return {
+      // The probe's own `ok` says the interpreter ran, not that it will do:
+      // spread first, so that it does not overwrite this one
+      ...best,
       ok: false,
       reason: 'missing_packages',
       error: `Found Python ${best.version} at ${best.executable}, but it is missing: ${best.missing.join(', ')}`,
-      ...best,
       tried,
     }
   }
@@ -370,6 +374,24 @@ const setup_managed_env = async (on_progress = () => {}) => {
       ok: false,
       error: `Could not install the analysis packages: ${(install.stderr || install.error || '').slice(-600)}`,
     }
+  }
+
+  // pyvips 2.2 publishes no wheels, so it is built on this machine. Where
+  // libvips' development files are visible to pkg-config (Homebrew's `vips`),
+  // that build compiles its own `_libvips` binding against them -- and both it
+  // and pyvips-binary install that same top-level file, so the local build can
+  // replace the prebuilt one. The environment then depends on the system's
+  // libvips: a later `brew upgrade` leaves pyvips unable to load, and celldega
+  // imports pyvips at start-up, so nothing in the runtime works. Laying
+  // pyvips-binary down again, last, makes the bundled libvips the one in use
+  // everywhere. Best-effort: the probe below is what decides success.
+  if (have_lock) {
+    await run_capture(
+      uv,
+      ['pip', 'install', '--python', managed_python(), '--no-deps',
+        '--reinstall-package', 'pyvips-binary', '-r', REQUIREMENTS_LOCK],
+      { timeout_ms: 300000, env }
+    )
   }
 
   const probe = await probe_python(managed_python())

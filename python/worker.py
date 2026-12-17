@@ -147,7 +147,10 @@ def method_cluster_signature(params):
     # channel that drives a dot-plot Clustergram, which the downsample path
     # cannot produce.
     sets = dega.set.SetCollection(adata, set_col=category)
-    sets.calc_signature(
+    # Since celldega 0.30 a SetCollection only holds data; the module's
+    # functions compute on it and add their results to it, as Scanpy's do.
+    dega.set.calc_signature(
+        sets,
         adata,
         modality_name="expression",
         aggregate="mean",
@@ -180,7 +183,8 @@ def method_cluster_signature(params):
     if dot_plot:
         # Colour from mean expression, dot size from percent expressing.
         # normalization is skipped for 'fraction' -- it is already in [0, 1].
-        sets.calc_signature(
+        dega.set.calc_signature(
+            sets,
             adata,
             modality_name="fraction",
             aggregate="fraction",

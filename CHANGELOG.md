@@ -10,6 +10,83 @@ Downloads for every release are on the
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-16
+
+### Added
+
+- **Ask Clerk.** A Landscape's or a Clustergram's toolbar opens Clerk,
+  Celldega's AI tool for interpreting its visualizations, in a pane beside the
+  views. Ask about what they show; Clerk answers from them, can look up
+  markers, Enrichr and PubMed, and can change the views to show what it means.
+  The genes, clusters and views it cites are links, **Return** restores your
+  own view, and **Save** / **Open** keep a conversation as a file that
+  Celldega's notebooks read too. Clerk reaches Claude through Claude Code's
+  command-line tool and its existing login, so the app needs no API key. It
+  needs the analysis runtime and Claude Code signed in, and says which is
+  missing. Each question sends a screenshot of the Landscape and a summary of
+  the views to Claude under your own account. Not yet in the app: labelling
+  the Clustergram from Clerk, analysis notebooks, reports, region lookups, the
+  Yearbook, and sending Snapshots.
+- **Guided demo on the start screen.** The tour of the Atera kidney Landscape
+  that Celldega's documentation plays, with the same script: press play and it
+  runs in place, with Pause, Resume, Replay and a progress bar, and **Open full
+  size** to carry on in the viewer. The start screen shows a picture until play
+  is pressed, so the app still opens without touching the network.
+- **Clerk case example** (*Atera Kidney — Clerk case*): a saved conversation
+  with Clerk, Celldega's AI tool for interpreting its visualizations, beside the
+  Landscape and Clustergram it is about. Its gene, cluster and saved-view links
+  change the views. It opens in one window, or with the conversation in a
+  window of its own (**Clerk in a separate window**, and **Separate window** /
+  **Clerk in this window** to move it). Read-only: it needs neither Python nor
+  Claude.
+- **Group Landscape example** (*Colon Cancer — group Landscape*): three colon
+  cancer sections side by side in one view, in this window or a separate one.
+
+### Changed
+
+- Pin Celldega.js and celldega.py to **0.30.0**, up from the 0.28.0 alpha.
+  Landscapes, Yearbooks and Clustergrams pick up Celldega's current controls:
+  one view-mode menu and one image menu, the attribute cells are shown by named
+  under **CELL**, the Yearbook's query box, and **SNAP**, which saves the view
+  as a PNG that carries the settings to reopen it.
+- Toolbars stay one row. The pills that describe a view sit in the top bar and
+  take only the room the title and buttons leave; when a pane is too narrow
+  they drop out whole (each keeps its text as a tooltip) rather than wrapping
+  onto a second row, which used to push one linked view lower than the other.
+- The loading mark is the Celldega logo, pulsing, as in Celldega's own
+  visualizations, in place of the ring spinner.
+- The two new examples read their data at fixed revisions, so a later change
+  upstream cannot alter what a release shows.
+- Re-resolve the managed Python lockfile for 0.30.0. For the Python 3.12 the
+  app provisions, celldega is the only package whose version changes. The lock
+  is now resolved for 3.12 explicitly, so it no longer depends on the machine
+  that regenerates it. Installed analysis runtimes are reported as stale and
+  offer to rebuild.
+
+### Fixed
+
+- Installed builds can run their Python. The worker, the conversion script and
+  the package lockfile were packed inside the app's archive (`app.asar`),
+  which only Electron can read: in a packaged build Python exited with *"can't
+  open file …/app.asar/python/worker.py"*, and `uv` was handed a lockfile it
+  could not open. The `python/` folder now ships beside the archive, and those
+  programs are given the paths there. Running from source was not affected.
+- A Python that is missing analysis packages is no longer taken for a usable
+  one. Discovery set its *"Found Python … but it is missing: …"* message and
+  still reported success, so the app went on to start that Python.
+- Generating a Clustergram works with celldega 0.30, which moved
+  `calc_signature` from a `SetCollection` method to `celldega.set`.
+- Setting up the analysis runtime no longer fails with *"Environment is
+  missing: celldega"* on a Mac that has Homebrew's `vips`. `pyvips` is built
+  on the user's machine, and there it linked against the system's libvips and
+  replaced the bundled binding, so the runtime broke outright once Homebrew
+  upgraded a library underneath it. The bundled libvips is now always the one
+  in use.
+- Selecting a gene in a Clustergram recolours a DegaFiles Landscape in another
+  window at once, rather than on the next pan or hover (fixed in Celldega.js).
+- A window reloaded while a gallery example is still loading opens that example
+  again instead of the start screen.
+
 ## [0.7.1] — 2026-11-03
 
 ### Fixed
@@ -318,7 +395,8 @@ Landscape datasets. **No Node, npm, or Python needed to run it.**
 - 2D Landscape datasets only. Point-cloud / 3D-orbit datasets are detected and
   reported rather than rendered blank.
 
-[Unreleased]: https://github.com/broadinstitute/celldega-app/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/broadinstitute/celldega-app/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/broadinstitute/celldega-app/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/broadinstitute/celldega-app/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/broadinstitute/celldega-app/compare/v0.6.1...v0.7.0
 [0.6.1]: https://github.com/broadinstitute/celldega-app/releases/tag/v0.6.1

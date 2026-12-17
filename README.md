@@ -109,9 +109,10 @@ Windows. Once signed and notarized these prompts disappear for everyone — see
 tiles, cell metadata, and colouring by an AnnData annotation are all handled in
 JavaScript and WebAssembly.
 
-Python is used for exactly two things today: computing cluster signatures for
-a **Clustergram**, and converting raw Xenium/MERSCOPE output into DegaFiles
-(**Make DegaFiles**). Nothing is installed until you ask for one of them.
+Python is used for exactly three things today: computing cluster signatures
+for a **Clustergram**, converting raw Xenium/MERSCOPE output into DegaFiles
+(**Make DegaFiles**), and running Clerk's workflow when you
+[ask Clerk](#asking-clerk). Nothing is installed until you ask for one of them.
 
 ### How the app finds a Python
 
@@ -188,9 +189,26 @@ If the app keeps showing an old icon after updating, macOS has cached it — run
 
 ### Trying it without any data
 
-The start screen lists example datasets streamed from the
+The start screen opens on a **guided demo**: press play and the tour of an
+Atera kidney Landscape from Celldega's documentation runs in place, from the
+whole section down to single transcripts. Pause it at any point to explore.
+Nothing is fetched until play is pressed.
+
+Below it are example datasets streamed from the
 [Celldega gallery](https://broadinstitute.github.io/celldega/gallery/). Click
-one to confirm everything works — nothing local needed.
+one to confirm everything works — nothing local needed. Two of them show what
+Celldega does beyond a single view:
+
+- **Atera Kidney — Clerk case** — a saved conversation with Clerk, Celldega's
+  AI tool for interpreting its visualizations, beside the Landscape and
+  Clustergram it is about. Click a gene, a cluster or **Show this view** in the
+  conversation and the views follow. The card opens all three in one window;
+  **Clerk in a separate window** puts the conversation in a window of its own,
+  still linked. It is read-only: reading it needs neither Python nor Claude,
+  and nothing is sent anywhere. To ask Clerk questions of your own, see
+  [Asking Clerk](#asking-clerk).
+- **Colon Cancer — group Landscape** — three sections side by side under one
+  camera. Zoom in on one, or click one of its cells, to bring it into focus.
 
 ### Opening your own data
 
@@ -201,6 +219,45 @@ one to confirm everything works — nothing local needed.
 - **Remote URL** — `File → Open Remote URL…` (`Cmd/Ctrl+L`). Paste the base URL
   of the directory containing `landscape_parameters.json`. Private S3 buckets
   can be reached by filling in the optional credentials section.
+
+### Asking Clerk
+
+**Ask Clerk**, in a Landscape's or a Clustergram's toolbar, opens Clerk
+(Celldega's AI tool for interpreting its visualizations) in a pane beside the
+views. Ask about what they show: *what is this cluster?*, *which genes mark the
+cells in view?* Clerk answers from the views. While it does, it can look up a
+cluster's markers in the Clustergram, test gene lists against Enrichr, search
+PubMed, and change the views to show what it means: colour the cells by a
+gene, highlight a cluster, zoom the Clustergram to a gene. The genes, clusters
+and views an answer cites are links that do the same, and **Return** puts the
+views back as you had them. **Save** writes the conversation to a file that
+**Open** reads again, here or in a Celldega notebook.
+
+Clerk reaches Claude through [Claude Code](https://claude.com/claude-code)'s
+command-line tool and the login it already has. The app needs no API key, and
+never sees or stores the login. Clerk needs two things, and its pane says which
+is missing:
+
+- **The analysis runtime** (`File → Analysis Runtime…`). Clerk's workflow is
+  Celldega's own, and runs in Python.
+- **Claude Code, signed in.** Install it and run `claude` once in a terminal.
+
+**What a question sends.** Each question goes to Claude under your own Claude
+account and counts toward its usage. It carries your question, the
+conversation so far, a screenshot of the Landscape, and a summary of the
+views: the clusters and genes in view with their counts and levels, and the
+Clustergram's row and column names, groups and displayed values. A Clustergram
+is sent as that summary, not as a picture. While answering, Clerk may send
+gene lists to Enrichr and search terms to PubMed. Nothing about your data is
+sent before you ask. Don't ask about data you may not share with those
+services.
+
+Not in the app yet, though Clerk in a notebook has them: labelling the
+Clustergram with the cell types Clerk proposes (they are recorded in the
+conversation), analysis notebooks, reports, region lookups, the Yearbook, and
+sending a saved Snapshot with a question. **Stop** ends the answer in progress;
+the next question starts a new session with Claude, which is given the
+conversation so far as text.
 
 ---
 
@@ -218,8 +275,8 @@ npm start
 
 ## Development install
 
-This checkout pins **Celldega.js 0.28.0-alpha.4** and **celldega.py 0.28.0a4**
-(the same alpha, with npm and PyPI's respective version spelling).
+This checkout pins **Celldega.js 0.30.0** and **celldega.py 0.30.0** — the same
+release on npm and PyPI.
 
 To try these changes before a release:
 
@@ -243,7 +300,7 @@ the same selection linking across windows. These examples need no Python.
 For your own dataset, attach an AnnData, choose **Clustergram…**, and select
 **Linked in this window** (default) or **Clustergram in a separate window**.
 If needed, use **File → Analysis Runtime… → Set up/Rebuild** to provision the
-matching Python alpha. Generated results appear under **Saved Clustergrams**
+matching Python release. Generated results appear under **Saved Clustergrams**
 and reopen after quitting without recomputation. Their numeric data and
 clustering do not depend on the original AnnData remaining available.
 
@@ -267,8 +324,9 @@ console output and load failures are also echoed to the terminal running
 `npm start`, so a renderer error is visible without opening DevTools.
 
 The JavaScript suite runs with `npm test`. To exercise the Python Matrix Zarr
-round-trip and exact table export, use an environment containing the pinned
-alpha:
+round-trip, the exact table export and the Clerk host (against stand-ins for
+the model and the views: it makes no Claude calls), use an environment
+containing the pinned celldega — the app's own managed runtime is one:
 
 ```sh
 /path/to/python -m unittest discover -s tests -p 'test_*.py'
@@ -294,7 +352,10 @@ can confirm which bundle is being served.
 
 To go back to the pinned release, drop the environment variable.
 
-### Updating the pinned Celldega.js
+### Updating the pinned Celldega
+
+Celldega.js and celldega.py share a version and move together: the app serves
+one and computes with the other, and `npm test` fails if the two pins differ.
 
 `celldega` is pinned to an exact version (no caret) so the app never changes
 underneath you:
@@ -302,6 +363,32 @@ underneath you:
 ```sh
 npm install celldega@<version> --save-exact
 ```
+
+Then pin the same version in [python/requirements.in](python/requirements.in)
+and re-resolve the managed runtime's lockfile. Existing pins are kept where
+they still satisfy the new release, so only what has to change does:
+
+```sh
+uv pip compile --universal --python-version 3.12 \
+  python/requirements.in -o python/requirements.lock
+```
+
+`--python-version` matches the CPython the app provisions (`MANAGED_PYTHON_VERSION`
+in [src/python_worker.js](src/python_worker.js)); without it the lock depends on
+whichever Python the machine resolving it happens to have. Then:
+
+- update the expected version in `tests/clustergram_store.test.js`;
+- replace the guided demo's files with the new tag's, and the tag and checksums
+  recorded in `tests/guided_demo.test.js`
+  ([src/renderer/docs_demo/README.md](src/renderer/docs_demo/README.md) has the
+  commands) — the demo drives that version's controls, and `npm test` fails
+  until it matches the pin;
+- check the Celldega changelog for API changes that reach
+  [python/worker.py](python/worker.py) or the renderer, and run both test
+  suites.
+
+Installed analysis runtimes are reported as stale after the change and offer to
+rebuild.
 
 ---
 
@@ -351,6 +438,7 @@ developer credentials.
 │  anndata_reader  .h5ad obs categoricals (h5wasm)                  │
 │  python_worker   discover/provision Python, JSON-RPC daemon       │
 │  analysis_jobs   one process per long job, progress + cancel      │
+│  clerk_sessions  one Clerk host process per window that asks      │
 └──────────────┬────────────────────────────────────────────────────┘
                │ preload.js (contextBridge; the renderer's only surface)
 ┌──────────────┴────────────────────────────────────────────────────┐
@@ -371,15 +459,23 @@ src/
   python_worker.js          Python discovery + managed runtime + JSON-RPC daemon
   uv_provision.js           downloads a pinned, checksum-verified uv on first setup
   analysis_jobs.js          long-running jobs (conversion): spawn, progress, cancel
+  packaged_path.js          where a packaged file is for Python and uv (outside app.asar)
+  clerk_sessions.js         Clerk asked live: one host process per window, its events and stop
   data_sources/
     local_source.js         folder -> validate -> mount -> base URL
     http_source.js          remote URL -> base URL (+ proxy URL for fallback)
     authenticated_source.js S3 credentials -> creds object for Celldega.js
   renderer/
-    index.html  app.js  app.css   the entire UI: views, forms, cross-window linking
+    index.html  app.js  app.css   the UI: views, forms, cross-window linking
+    gallery.mjs             what the built-in examples open, each at a fixed revision
+    clerk_case.mjs          a saved Clerk conversation wired to its views, in or across windows
+    clerk_live.mjs          Clerk asked live: Celldega's panel on a model of the app's own
+    guided_demo.mjs         the start screen's demo: a picture until play is pressed
+    docs_demo/              the demo's engine and script, copied from Celldega's docs
 python/
   worker.py                 JSON-RPC daemon: clustergram signatures, capabilities
   preprocess.py             raw Xenium/MERSCOPE -> DegaFiles conversion job
+  clerk_host.py             Clerk's workflow and model calls, for one window
 ```
 
 ### The loopback server
@@ -408,6 +504,17 @@ A new window is told what to show through its `obs_app` per-window state, set
 by main before the page loads; the window then re-resolves the dataset itself,
 so it survives an app restart without holding stale mount URLs.
 
+A **Clerk case** adds a third pane, the saved conversation, beside its two
+views; **Separate window** moves it to a window of its own and **Clerk in this
+window** brings it back. Its Clustergram is drawn at the size the conversation's
+views were saved at, because a saved Clustergram view holds its camera in canvas
+pixels. A **group Landscape** is one view over several datasets, which Celldega
+lays out in a grid.
+
+Each view has a one-row toolbar. Its pills describe the view and take only the
+room the title and buttons leave, dropping out whole when there is none, so a
+narrow pane never grows a second toolbar row and linked panes stay level.
+
 **Loading a dataset** is: fetch the manifest, read `technology`, and call
 `landscape_ist` (or `landscape_h_e` for `h&e`). Camera position is left to
 Celldega — passing `ini_x/ini_y/ini_z/ini_zoom` as `0` makes it auto-fit the
@@ -431,12 +538,15 @@ in a Clustergram publishes `{entity: 'gene', values: [...]}` to its scope's
 `selection` channel, and exactly the windows showing the same dataset apply it
 (the Landscape via its `update_matrix_gene` controller). Windows over different
 data are untouched — linking is correct by construction and needs no linking
-UI. `scope_id` is treated as an opaque key so a future cohort (one analysis
+UI. A Clerk conversation in a window of its own reaches its views the same way:
+its requests ("show this gene", "restore this saved view") go out on the
+scope's `view_request` channel and the views' answers come back on
+`view_result`. They are small records, never images. `scope_id` is treated as an opaque key so a future cohort (one analysis
 unit spanning several datasets) can link its windows the same way. This channel
 layer is also the seam a Jupyter bridge would subscribe to; see
 [docs/obs_app_and_multi_window.md](docs/obs_app_and_multi_window.md).
 
-### Python: two execution models
+### Python: three execution models
 
 - **`python_worker.js`** runs a persistent JSON-RPC daemon (`python/worker.py`)
   for requests of a few seconds — clustergram signatures, capability checks —
@@ -446,6 +556,8 @@ layer is also the seam a Jupyter bridge would subscribe to; see
   — so memory is reclaimed on exit and cancelling means killing the process.
   Each job directory (request, log, output) is a complete record of what was
   asked and what happened.
+- **`clerk_sessions.js`** runs **one Clerk host per window** that has Clerk
+  open (`python/clerk_host.py`); see [Clerk asked live](#clerk-asked-live).
 
 Clustergrams are stored as clustered **Matrix Zarr** folders in `userData`,
 keyed by `(Celldega version, storage schema, file, mtime, size, options)`.
@@ -463,11 +575,44 @@ interactions such as zoom, crop, or unsaved manual edits. **Save signatures…**
 exports the saved matrix's exact values (including filtering/normalization) as
 CSV or Parquet, using Python.
 
-Celldega 0.28's bundled Zarr codecs construct JavaScript wrapper functions as
-well as WebAssembly. The renderer's CSP therefore permits `unsafe-eval` for
-these bindings; scripts still load from the local app, with Node integration
-disabled and context isolation enabled. Revisit this exception when upstream
-provides codecs that do not require dynamic JavaScript compilation.
+Celldega's bundled Zarr codecs construct JavaScript wrapper functions as well
+as WebAssembly. The renderer's CSP therefore permits `unsafe-eval` for these
+bindings; scripts still load from the local app, with Node integration disabled
+and context isolation enabled. Re-checked at Celldega 0.30.0: without the
+exception DegaFiles still load, but Zarr stores fail to decode their Zstd and
+Blosc chunks. Revisit it when upstream provides codecs that do not require
+dynamic JavaScript compilation.
+
+### Clerk asked live
+
+In a notebook, Clerk's panel talks to Python through a widget model, and
+Python holds the views. Here the same three parts sit in three places:
+
+- **The panel** is Celldega's own (`celldega.render_clerk`), drawn on a model
+  that `clerk_live.mjs` provides. Evidence links in a conversation are
+  followed in the renderer, on the views' own `view_request`.
+- **The workflow** (`celldega.clerk.run_turn`, with its prompts, lookups and
+  checks) runs in `python/clerk_host.py`, one process per window, speaking JSON
+  lines. Model calls are Celldega's: the `claude` command-line tool, run with
+  no tools and none of the user's Claude Code settings or memory.
+- **The views** stay in the window. When the host needs one (a screenshot and
+  state to send, a change Clerk asked for) it sends a request, which the
+  renderer carries out with the view's `snapshot` or `apply_state` and answers.
+  Nothing else may be asked of a view; main and the renderer both check.
+
+A host's events go to the window that owns it and to no other: they carry
+screenshots, so they never pass through `obs_app`. **Stop** ends the host's
+whole process group, which takes the model call with it, and starts another
+host. Closing the pane, opening other data or closing the window ends it.
+
+The host looks for `claude` on `PATH` and then in the folders it is usually
+installed to, because an app started from the Finder gets a short `PATH`.
+`CELLDEGA_CLAUDE_DIR` names a folder to look in first.
+
+**Packaging.** Only Electron can read inside `app.asar`, so the `python/`
+folder (the three scripts and the lockfile `uv` installs from) is packaged
+outside it, in `app.asar.unpacked`, and `src/packaged_path.js` gives Python and
+`uv` the paths there.
 
 ### Remote datasets and credentials
 
@@ -492,8 +637,10 @@ over them. Point-cloud / 3D-orbit datasets (`technology: "point-cloud"`,
 `"neighborhood-cloud"`, `"cell-cloud"`) are detected and reported rather than
 rendered blank.
 
-Not here yet: cohorts (linked windows spanning several datasets), a Jupyter
-bridge, and multi-dataset comparison. See [future/](future/) for notes on what
+Not here yet: cohorts (linked windows spanning several datasets — the group
+Landscape example is one view, not a cohort), the parts of Clerk listed under
+[Asking Clerk](#asking-clerk), a Jupyter bridge, and multi-dataset
+comparison. See [future/](future/) for notes on what
 comes next and why.
 
 ## License

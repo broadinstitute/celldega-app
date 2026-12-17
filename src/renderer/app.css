@@ -296,8 +296,46 @@ body.is-mac .toolbar { padding-left: 84px; }
 
 .toolbar button, .toolbar select, .toolbar .pill { -webkit-app-region: no-drag; }
 
-.toolbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.toolbar-right { display: flex; align-items: center; gap: 12px; flex: none; }
+/*
+  One row, always. A toolbar that wrapped its pills onto a second row pushed its
+  visualization down, out of line with the pane beside it.
+
+  The pills are descriptive, so they take only the room that is left over: the
+  title and the buttons are sized first, and the pill row fills what remains
+  (it asks for no width of its own). A pill that does not fit drops onto a
+  second line of its row, which is cut off -- so pills show whole or not at
+  all, the first ones longest. Each carries its text as a tooltip.
+*/
+.toolbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 0 1 auto; }
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  /* shrinks to its buttons before the title shortens, and never below them */
+  flex: 1 1000 auto;
+  min-width: min-content;
+}
+.toolbar-right > * { flex: none; }
+.toolbar .pill-row {
+  /* one line of pills: text, padding and border */
+  --pill-line: calc(0.78rem * 1.55 + 8px);
+  flex: 1 1 0;
+  min-width: 0;
+  contain: inline-size;
+  justify-content: flex-end;
+  height: var(--pill-line);
+  overflow: hidden;
+}
+/* Holds the first line open, so that even the first pill can drop off it */
+.toolbar .pill-row::before {
+  content: '';
+  flex: none;
+  width: 0;
+  height: var(--pill-line);
+  margin-right: -8px;
+}
+.toolbar .pill { flex: none; }
 
 .color-by { display: flex; align-items: center; gap: 7px; }
 .color-by label {
@@ -320,7 +358,14 @@ body.is-mac .toolbar { padding-left: 84px; }
 .color-by select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 .toolbar-right .btn { padding: 5px 12px; font-size: 0.85rem; white-space: nowrap; }
 .toolbar-title { min-width: 0; }
-.toolbar-title strong { font-weight: 620; font-size: 0.95rem; }
+.toolbar-title strong {
+  display: block;
+  font-weight: 620;
+  font-size: 0.95rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .toolbar-detail {
   display: block;
   color: var(--fg-muted);
@@ -343,10 +388,34 @@ body.is-mac .toolbar { padding-left: 84px; }
   height: 100%;
 }
 .linked-panels > .viewer { min-width: 0; min-height: 0; height: 100%; }
-.linked-panels > #cgm_view { border-left: 1px solid var(--border); }
-.linked-panels .toolbar { flex-wrap: wrap; gap: 8px; }
-.linked-panels .toolbar-right { flex-wrap: wrap; gap: 8px; }
-body.is-mac .linked-panels #cgm_view .toolbar { padding-left: 16px; }
+/* A pane keeps its place whatever order the panes were moved in, and whichever
+   of them share the grid: Landscape, then Clustergram, then Clerk */
+.linked-panels > #viewer { order: 1; }
+.linked-panels > #cgm_view { order: 2; border-left: 1px solid var(--border); }
+.linked-panels > #clerk_view { order: 3; border-left: 1px solid var(--border); }
+/* With a Clerk conversation: its Clustergram is drawn at the size the
+   conversation's views were saved at, so that pane is as wide as it needs and
+   the other two share the rest. */
+.linked-panels.with-clerk {
+  grid-template-columns: minmax(420px, 1.25fr) 540px minmax(380px, 1fr);
+  min-width: 1340px;
+}
+/* Clerk asked live, beside the window's views: two of them, or one */
+.linked-panels.live-clerk {
+  grid-template-columns: minmax(380px, 1fr) minmax(460px, 1fr) minmax(380px, 440px);
+  min-width: 1260px;
+}
+.linked-panels.one-with-clerk {
+  grid-template-columns: minmax(460px, 1fr) minmax(380px, 460px);
+  min-width: 860px;
+}
+.linked-panels.one-with-clerk > #cgm_view { border-left: 0; }
+body.is-mac .linked-panels.one-with-clerk #cgm_view .toolbar { padding-left: 84px; }
+.linked-panels .toolbar { gap: 8px; }
+.linked-panels .toolbar-right { gap: 8px; }
+.linked-panels .toolbar-detail { max-width: none; }
+body.is-mac .linked-panels #cgm_view .toolbar,
+body.is-mac .linked-panels #clerk_view .toolbar { padding-left: 16px; }
 
 /* -------------------------------------------------------------- overlay */
 
@@ -370,18 +439,30 @@ body.is-mac .linked-panels #cgm_view .toolbar { padding-left: 16px; }
 }
 .overlay-text { font-size: 1rem; font-weight: 550; }
 .overlay-sub { color: var(--fg-muted); font-size: 0.86rem; overflow-wrap: anywhere; }
+.overlay-sub code { font-family: var(--mono, ui-monospace, Menlo, monospace); font-size: 0.82rem;
+  background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.overlay-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+.overlay-actions .btn { padding: 6px 14px; font-size: 0.86rem; }
+/* A toolbar button whose pane is open */
+.btn-ghost[aria-pressed="true"] { background: var(--code-bg); color: var(--fg); }
 
-.spinner {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 2.5px solid var(--border);
-  border-top-color: var(--accent);
-  animation: spin 720ms linear infinite;
+/*
+  Waiting looks the same here as inside a visualization: Celldega's own loading
+  mark is its logo, pulsing, over a short label (js/ui/loading.js upstream), and
+  these are its timing and opacities. The app's copy is the vector logo.
+*/
+.loading-mark {
+  display: block;
+  height: 36px;
+  width: auto;
+  animation: loading-pulse 1.6s ease-in-out infinite;
 }
-@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes loading-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.9; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .spinner { animation-duration: 2.4s; }
+  .loading-mark { animation: none; opacity: 0.7; }
   .card, .btn { transition: none; }
 }
 
@@ -516,8 +597,55 @@ body.is-mac .linked-panels #cgm_view .toolbar { padding-left: 16px; }
 /* The scroller is ours; #clustergram is celldega's and it overwrites that
    element's inline styles (position included), so constraining it directly does
    not survive a render. Keeping them separate is what makes scrolling work. */
-#cgm_scroll, #yb_scroll { position: absolute; inset: 0; overflow: auto; }
-#clustergram, #yearbook { display: block; }
+#cgm_scroll, #yb_scroll, #clerk_scroll { position: absolute; inset: 0; overflow: auto; }
+#clustergram, #yearbook, #clerk_panel { display: block; }
+
+/* A message between a toolbar and its view, with something to do about it */
+.viewer > .banner { margin: 8px 12px; flex: none; }
+.viewer > .banner .linkish { margin-left: 8px; }
+
+/* ---------------------------------------------------------- guided demo */
+
+/* The poster is a picture of the live view at the same size, so pressing play
+   swaps one for the other without the page moving. */
+.demo-stage {
+  position: relative;
+  margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-card);
+}
+.demo-poster {
+  display: block;
+  position: relative;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--bg-card);
+  cursor: pointer;
+}
+/* As tall as the live view that replaces it (its 450 px Landscape under a
+   100 px control panel), so pressing play moves nothing below; in a narrow
+   window the picture is cut at the right, where it is empty. */
+.demo-poster img {
+  display: block;
+  width: 100%;
+  height: 550px;
+  object-fit: cover;
+  object-position: left top;
+}
+.demo-poster:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The play button Celldega's demos draw over a view: a clear disc that turns
+   solid, its triangle red, when pointed at. */
+.demo-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.demo-play circle { fill: #fff; stroke: #000; stroke-width: 3px; opacity: 0.75; }
+.demo-play path { fill: #000; opacity: 0.75; }
+.demo-poster:hover .demo-play circle,
+.demo-poster:focus-visible .demo-play circle { opacity: 1; }
+.demo-poster:hover .demo-play path,
+.demo-poster:focus-visible .demo-play path { fill: red; opacity: 1; }
+#demo_view { position: relative; }
 
 .advanced { margin: 4px 0 8px; }
 .advanced summary {

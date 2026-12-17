@@ -32,10 +32,11 @@ test('saved matrices reopen with stable paths; incomplete and old caches are ign
   await assert.rejects(store.read(root, '../escape'), /Invalid/)
 })
 
-test('npm and Python alpha pins match', async () => {
+test('npm and Python Celldega pins match', async () => {
   const npm = require('../package.json').dependencies.celldega
+  // npm spells a prerelease 0.28.0-alpha.4 where PyPI says 0.28.0a4
   const py = npm.replace(/-alpha\.(\d+)$/, 'a$1')
-  assert.equal(py, '0.28.0a4')
+  assert.equal(py, '0.30.0')
   assert.match(await fs.readFile(path.join(__dirname, '../python/requirements.in'), 'utf8'), new RegExp(`celldega\\[pre\\]==${py}`))
   assert.match(await fs.readFile(path.join(__dirname, '../python/requirements.lock'), 'utf8'), new RegExp(`celldega==${py}`))
 })

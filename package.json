@@ -1,7 +1,7 @@
 {
   "name": "celldega-app",
   "productName": "Celldega",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "Desktop viewer for DegaFiles / Landscape datasets, powered by Celldega.js",
   "main": "src/main.js",
   "license": "SEE LICENSE IN LICENSE.txt",
@@ -11,14 +11,15 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "dev": "electron-forge start --inspect-electron",
-    "test": "node --test tests/clustergram_store.test.js tests/renderer.test.js",
+    "test": "node --test tests/clerk_live.test.js tests/clerk_sessions.test.js tests/clustergram_store.test.js tests/gallery.test.js tests/guided_demo.test.js tests/renderer.test.js",
     "screenshots": "electron . --capture-screenshots",
+    "demo-poster": "electron . --capture-screenshots --demo-poster",
     "fetch:uv": "node scripts/fetch_uv.mjs",
     "fetch:uv:mac": "node scripts/fetch_uv.mjs --mac"
   },
   "dependencies": {
     "aws4fetch": "1.0.20",
-    "celldega": "0.28.0-alpha.4",
+    "celldega": "0.30.0",
     "h5wasm": "^0.10.3"
   },
   "devDependencies": {

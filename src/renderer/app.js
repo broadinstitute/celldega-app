@@ -4,27 +4,44 @@
 
 import celldega from '/vendor/celldega.js'
 import { AwsClient } from '/vendor/aws4fetch.js'
-import { tabula_landscape, tabula_clustergram } from './gallery.mjs'
+import { tabula_landscape, tabula_clustergram, clerk_case, CLERK_LAYOUTS, crc_group_landscape, fit_view } from './gallery.mjs'
+import { fetch_conversation, clustergram_spec, connect_clerk, serve_views, REQUEST_CHANNEL, RESULT_CHANNEL } from './clerk_case.mjs'
+import { create_guided_demo } from './guided_demo.mjs'
+import { create_live_clerk } from './clerk_live.mjs'
 
 const api = window.celldega_app
 
 const $ = (id) => document.getElementById(id)
 
-// One top-level view is visible. In the linked layout, the two viewer sections
+// One top-level view is visible. In the linked layout, the viewer sections
 // move into a shared grid; standalone layouts move them back to the app root.
-const VIEWS = ['start_screen', 'viewer', 'card_view', 'yb_view', 'cgm_view', 'linked_view']
+// Clerk is a further pane of that grid: a saved conversation shown with its
+// views, or Clerk asked live beside whatever the window shows (one view or two).
+const VIEWS = ['start_screen', 'viewer', 'card_view', 'yb_view', 'cgm_view', 'clerk_view', 'linked_view']
+const PANES = ['viewer', 'cgm_view', 'clerk_view']
+// The views Clerk can be asked beside
+const CLERK_HOSTS = ['viewer', 'cgm_view', 'linked_view']
 
 const show_view = (id) => {
+  state.view = id
   const linked = id === 'linked_view'
-  const parent = linked ? $('linked_panels') : document.querySelector('.app')
-  for (const view of ['viewer', 'cgm_view']) {
-    if ($(view).parentElement !== parent) parent.appendChild($(view))
+  const live = Boolean(state.clerk_live) && CLERK_HOSTS.includes(id)
+  const saved_case = linked && state.clerk_layout === 'merged'
+  const views = linked ? ['viewer', 'cgm_view'] : live ? [id] : []
+  const in_grid = live || saved_case ? [...views, 'clerk_view'] : views
+  for (const pane of PANES) {
+    const parent = in_grid.includes(pane) ? $('linked_panels') : document.querySelector('.app')
+    if ($(pane).parentElement !== parent) parent.appendChild($(pane))
   }
-  for (const view of VIEWS) $(view).hidden = view !== id
-  if (linked) {
-    $('viewer').hidden = false
-    $('cgm_view').hidden = false
-  }
+  $('linked_panels').classList.toggle('with-clerk', saved_case)
+  $('linked_panels').classList.toggle('live-clerk', live && views.length === 2)
+  $('linked_panels').classList.toggle('one-with-clerk', live && views.length === 1)
+  // Panes that share the grid show inside the linked view, whichever was asked for
+  const shown = in_grid.length ? 'linked_view' : id
+  for (const view of VIEWS) $(view).hidden = view !== shown
+  for (const pane of in_grid) $(pane).hidden = false
+  // The start screen's demo holds a live Landscape only while it is in view
+  if (id !== 'start_screen') state.guided_demo?.dispose()
 }
 
 // 3D orbit technologies use a different render path and have no image pyramid
@@ -48,6 +65,23 @@ const state = {
   linked: false,
   gallery: null,
   unlink_model: null,
+  // A saved Clerk conversation: the rendered panel, and where its parts are --
+  // 'merged' (with its views here), 'views' (the views here, the conversation
+  // in another window) or 'panel' (the conversation alone). See clerk_case.mjs.
+  clerk: null,
+  clerk_layout: null,
+  clerk_conversation: null,
+  // What connects the conversation and the views: this window's panel to the
+  // views it can reach, and this window's views to a panel elsewhere
+  clerk_link: null,
+  views_link: null,
+  // Clerk asked live in this window (clerk_live.mjs): its panel, what its
+  // host last said of itself, and which data its conversation is about
+  clerk_live: null,
+  // The view last asked for (show_view), whatever panes share the window
+  view: null,
+  // The start screen's guided demo (guided_demo.mjs)
+  guided_demo: null,
   // yearbook_api: update_gene / update_cluster / update_page / update_query
   yearbook: null,
   yearbook_spec: null,
@@ -72,7 +106,9 @@ const state = {
 // dataset_dir for local (canonical, and stable across the per-launch mount id),
 // base_url for remote (the original URL, not the proxy fallback, so the same
 // dataset resolves to one scope either way).
-const scope_id_for = (source) => source.dataset_dir || source.base_url || null
+//
+// An example that is not one dataset (several side by side) names its own.
+const scope_id_for = (source) => source.scope_id || source.dataset_dir || source.base_url || null
 
 // --------------------------------------------------------------- helpers
 
@@ -86,6 +122,21 @@ const scope_id_for = (source) => source.dataset_dir || source.base_url || null
 // it correctly uses the standalone defaults, fetching everything from base_url.
 // This is what the published gallery embed passes.
 const make_standalone_model = () => ({})
+
+// The descriptive labels in a view's toolbar. A pill shortens with an ellipsis
+// when its pane is narrow, so the whole text is also its tooltip.
+const set_pills = (row_id, items) => {
+  const row = $(row_id)
+  row.replaceChildren()
+  for (const text of items) {
+    if (!text) continue
+    const pill = document.createElement('span')
+    pill.className = 'pill'
+    pill.textContent = text
+    pill.title = text
+    row.appendChild(pill)
+  }
+}
 
 // Returns the fetch to use for this dataset's own pre-flight requests.
 //
@@ -502,15 +553,9 @@ const render_yearbook = async (spec) => {
     ? `${manifest.technology} · ${state.anndata.column}`
     : manifest.technology || ''
 
-  const pills = []
-  if (state.anndata) pills.push(`${state.anndata.column} · ${state.anndata.stats.n_categories} categories`)
-  $('yb_pills').innerHTML = ''
-  for (const text of pills) {
-    const pill = document.createElement('span')
-    pill.className = 'pill'
-    pill.textContent = text
-    $('yb_pills').appendChild(pill)
-  }
+  set_pills('yb_pills', [
+    state.anndata && `${state.anndata.column} · ${state.anndata.stats.n_categories} categories`,
+  ])
 
   $('yb_status_text').textContent = 'Rendering…'
 
@@ -579,16 +624,24 @@ const render_clustergram = async (spec, { linked = false } = {}) => {
   state.clustergram = spec
   state.scope_id = spec.scope_id || null
   state.linked = linked
+  // A live Clerk conversation about other data ends before this one is laid out
+  sync_live_clerk()
   show_view(linked ? 'linked_view' : 'cgm_view')
   $('cgm_label').textContent = spec.label || 'Clustergram'
   $('cgm_detail').textContent = spec.category ? `grouped by ${spec.category}` : 'Saved Matrix'
   $('btn_cgm_export').hidden = !spec.key
   $('btn_cgm_save_table').hidden = !spec.anndata_path
-  $('btn_cgm_separate').hidden = !linked
+  // A Clerk case is laid out as a whole (see open_clerk_case), so its
+  // Clustergram is not split off on its own
+  $('btn_cgm_separate').hidden = !linked || Boolean(state.clerk_layout)
   $('btn_cgm_link').hidden = linked || !spec.dataset
+  $('btn_cgm_clerk').hidden = state.clerk_layout !== 'views'
+  // Beside a Landscape, Clerk is opened from the Landscape's toolbar
+  $('btn_cgm_ask_clerk').hidden = linked || Boolean(state.clerk_layout)
   $('cgm_message').hidden = true
-  $('cgm_pills').textContent = spec.stats
-    ? `${spec.stats.n_rows} genes × ${spec.stats.n_cols} groups${spec.cached ? ' · saved' : ''}` : ''
+  set_pills('cgm_pills', [
+    spec.stats && `${spec.stats.n_rows} genes × ${spec.stats.n_cols} groups${spec.cached ? ' · saved' : ''}`,
+  ])
   $('cgm_status_text').textContent = 'Loading Clustergram…'
   $('cgm_status_sub').textContent = ''
   $('cgm_spinner').hidden = false
@@ -598,25 +651,30 @@ const render_clustergram = async (spec, { linked = false } = {}) => {
     // Matrix canvas adds a 100px gutter. Measure the actual pane, including
     // the current control bar, instead of assuming the full window size.
     const available = scroller.getBoundingClientRect()
+    // A spec may fix the size: a saved view of a Clustergram holds its camera
+    // in canvas pixels, so it is only shown again on one of the same size.
+    const fixed = spec.width > 0 && spec.height > 0
     const draw = (height) => celldega.clustergram($('clustergram'), {
       ...(spec.url ? { url: spec.url } : { base_url: spec.base_url, name: spec.name }),
-      width: Math.max(280, Math.floor(available.width - 116)),
-      height: Math.max(200, Math.floor(height)),
+      width: fixed ? spec.width : Math.max(280, Math.floor(available.width - 116)),
+      height: fixed ? spec.height : Math.max(200, Math.floor(height)),
       viz_mode: spec.viz_mode || (spec.dot_plot === false ? 'heatmap' : undefined),
       rank_dim: spec.rank_dim,
+      // Saved row and column labels, such as the cell types of a Clerk case
+      ...(spec.manual_cat ? { manual_cat: spec.manual_cat } : {}),
     })
     let viz = await draw(available.height - 240)
     if (state.matrix_render_id !== render_id) { viz.finalize(); return }
     const overflow = $('clustergram').getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom
-    if (overflow > 8) {
+    if (!fixed && overflow > 8) {
       viz.finalize()
       viz = await draw(available.height - 240 - overflow)
       if (state.matrix_render_id !== render_id) { viz.finalize(); return }
     }
     state.clustergram_view = viz
     state.unlink_model?.()
-    state.unlink_model = linked && state.landscape?.model
-      ? celldega.link_models(viz.model, 'click_info', state.landscape.model, 'update_trigger') : null
+    state.unlink_model = linked && state.landscape?.model ? link_views(viz, state.landscape) : null
+    connect_views()
     viz.model.on('change:click_info', () => {
       const click = viz.model.get('click_info')
       if (!click?.value) return
@@ -639,6 +697,17 @@ const render_clustergram = async (spec, { linked = false } = {}) => {
   }
 }
 
+// A Clustergram's clicks color or select the Landscape's cells. In a Clerk case
+// the clusters selected in the tissue also show as its blue columns, as on the
+// case's page in Celldega's gallery.
+const link_views = (clustergram, landscape) => {
+  const stops = [celldega.link_models(clustergram.model, 'click_info', landscape.model, 'update_trigger')]
+  if (state.clerk_layout) {
+    stops.push(celldega.link_models(landscape.model, 'selected_clusters', clustergram.model, 'highlighted_cols'))
+  }
+  return () => stops.forEach((stop) => stop())
+}
+
 const dataset_spec = () => ({
   kind: state.source.kind === 'local' ? 'local' : 'remote',
   detail: state.source.dataset_dir || state.source.base_url || state.source.detail,
@@ -656,8 +725,10 @@ const open_linked_clustergram = async (spec) => {
   state.linked = true
   show_view('linked_view')
   if (dataset.landscape_options) {
-    await load_dataset({ kind: 'demo', label: dataset.label, detail: 'Single-cell atlas · UMAP',
-      base_url: dataset.detail, landscape_options: dataset.landscape_options }, { linked: true })
+    await load_dataset({ kind: 'demo', label: dataset.label,
+      detail: dataset.landscape_detail || 'Single-cell atlas · UMAP',
+      base_url: dataset.detail, landscape_options: dataset.landscape_options,
+      pills: dataset.pills, fit: dataset.fit, gallery_alone: dataset.gallery_alone }, { linked: true })
   } else {
     const result = dataset.kind === 'local'
       ? await api.reopen_local_path(dataset.detail)
@@ -1117,6 +1188,492 @@ const apply_selection = async (selection) => {
   }
 }
 
+// ----------------------------------------------------------- clerk case
+
+// A saved conversation with Clerk, Celldega's AI tool, shown with the Landscape
+// and Clustergram it is about. It is read, not asked: following its links
+// changes the views, and needs neither Python nor Claude.
+//
+// The conversation is a pane beside the views ('merged') or a window of its own
+// ('panel', with the views in a 'views' window). Either way the panel and the
+// views exchange the same requests; connect_views decides how they travel.
+
+const publish_to_scope = (channel) => (message) => {
+  if (state.scope_id) api.obs_app.set_channel(state.scope_id, channel, message, window_id)
+}
+
+// Connect whatever this window now holds. Called whenever a view or the panel
+// is drawn again or closed, since each time its model is a new one.
+//   - a panel here is linked to the views here, and reaches the rest through
+//     the scope's channels;
+//   - the views here answer a panel in another window too (one left open
+//     after its conversation was brought back here still works).
+const connect_views = () => {
+  state.clerk_link?.stop()
+  state.views_link?.stop()
+  const views = { landscape: state.landscape, clustergram: state.clustergram_view }
+  state.clerk_link = state.clerk
+    ? connect_clerk(celldega, state.clerk, views, publish_to_scope(REQUEST_CHANNEL)) : null
+  state.views_link = serve_views(views, publish_to_scope(RESULT_CHANNEL))
+  // Clerk asked live links the names of the views as they are now, and says
+  // what of them a question sends
+  state.clerk_live?.panel?.refresh_names()
+  show_live_notice()
+}
+
+const drop_clerk_panel = () => {
+  try { state.clerk?.finalize?.() } catch { /* closing must not fail */ }
+  state.clerk = null
+  // Clerk asked live draws in the same place, and is closed on its own terms
+  if (!state.clerk_live) $('clerk_panel').replaceChildren()
+}
+
+const teardown_clerk = () => {
+  // Overtakes a case still loading, so that it does not appear after this
+  state.clerk_request_id = (state.clerk_request_id || 0) + 1
+  drop_clerk_panel()
+  state.clerk_layout = null
+  $('btn_cgm_clerk').hidden = true
+  connect_views()
+}
+
+// `sub` is text, or text and `{ code }` parts (a command to type); `actions`
+// names the buttons to offer under it.
+const CLERK_ACTIONS = { runtime: 'btn_clerk_runtime', install: 'btn_clerk_install', retry: 'btn_clerk_retry' }
+const show_clerk_status = (text, sub = '', { loading = true, actions = [] } = {}) => {
+  $('clerk_status_text').textContent = text
+  $('clerk_status_sub').replaceChildren(...[sub].flat().map((part) => {
+    if (typeof part === 'string') return document.createTextNode(part)
+    const code = document.createElement('code')
+    code.textContent = part.code
+    return code
+  }))
+  $('clerk_spinner').hidden = !loading
+  for (const [name, id] of Object.entries(CLERK_ACTIONS)) $(id).hidden = !actions.includes(name)
+  $('clerk_status_actions').hidden = !actions.length
+  $('clerk_status').hidden = false
+}
+
+// Whether a window holding this case's views is open: without one, the links
+// of a conversation in a window of its own have nothing to change.
+const CLERK_VIEW_LAYOUTS = ['merged', 'views']
+const refresh_clerk_message = async () => {
+  if (state.clerk_layout !== 'panel') {
+    $('clerk_message').hidden = true
+    return
+  }
+  const snapshot = await api.obs_app.snapshot()
+  if (state.clerk_layout !== 'panel') return
+  const has_views = Object.entries(snapshot?.windows || {}).some(([id, win]) =>
+    id !== window_id && win && win.scope_id === state.scope_id &&
+    CLERK_VIEW_LAYOUTS.includes(CLERK_LAYOUTS[win.gallery]))
+  $('clerk_message_text').textContent =
+    'The Landscape and Clustergram this conversation is about are not open, so its links have nothing to show.'
+  $('clerk_message').hidden = has_views
+}
+
+const render_clerk_panel = async (conversation) => {
+  const request_id = state.clerk_request_id
+  drop_clerk_panel()
+  show_clerk_status('Loading the conversation…')
+  // The panel takes its container's width and a height in pixels
+  const box = $('clerk_scroll').getBoundingClientRect()
+  const panel = await celldega.clerk($('clerk_panel'), {
+    conversation,
+    width: 0,
+    height: Math.max(320, Math.floor(box.height)),
+    // The status above is the loading mark while it renders
+    loading: false,
+  })
+  if (state.clerk_request_id !== request_id) { panel.finalize?.(); return }
+  state.clerk = panel
+  $('clerk_status').hidden = true
+  connect_views()
+}
+
+// `view` carries what the scientist changed on the Clustergram (its marker
+// level and mode) across a redraw.
+const open_clerk_case = async (layout, view = {}) => {
+  const request_id = state.clerk_request_id = (state.clerk_request_id || 0) + 1
+  const stale = () => state.clerk_request_id !== request_id
+  const gallery = Object.keys(CLERK_LAYOUTS).find((id) => CLERK_LAYOUTS[id] === layout)
+
+  // A saved conversation takes the pane Clerk asked live would use
+  close_live_clerk({ redraw: false })
+  set_clerk_toolbar('saved')
+  state.gallery = gallery
+  state.clerk_layout = layout
+  state.scope_id = clerk_case.scope_id
+  if (layout === 'views') drop_clerk_panel()
+  $('clerk_label').textContent = 'Clerk'
+  $('clerk_detail').textContent = `${clerk_case.label} · saved conversation`
+  set_pills('clerk_pills', ['Read-only'])
+  $('btn_clerk_separate').hidden = layout !== 'merged'
+  $('clerk_message').hidden = true
+  $('btn_clerk_views').hidden = false
+  if (layout !== 'views') show_clerk_status('Loading the conversation…')
+  show_view(layout === 'panel' ? 'clerk_view' : 'linked_view')
+  // Said before anything loads, so the case's other window finds this one
+  api.obs_app.set_window(window_id, {
+    title: `${clerk_case.label} — ${layout === 'panel' ? 'Clerk' : 'Clerk case'}`,
+    view_type: 'gallery', gallery, scope_id: state.scope_id, label: clerk_case.label,
+  })
+
+  let conversation = state.clerk_conversation
+  let failure = null
+  if (!conversation) {
+    try {
+      conversation = await fetch_conversation(clerk_case.conversation_url)
+    } catch (err) {
+      failure = err
+    }
+    if (stale()) return
+    state.clerk_conversation = conversation
+  }
+
+  // The views first, then the conversation, so its links reach views that are
+  // ready for them. Without the conversation they still open, unlabelled.
+  if (layout !== 'panel') {
+    await open_linked_clustergram({ ...clustergram_spec(clerk_case, conversation), ...view })
+    if (stale()) return
+  }
+  if (layout === 'views') return
+
+  if (!conversation) {
+    show_clerk_status('Could not load the conversation',
+      `${failure.message}. It is read from Hugging Face, so check the connection and reopen the example.`,
+      { loading: false })
+    return
+  }
+  try {
+    await render_clerk_panel(conversation)
+  } catch (err) {
+    if (stale()) return
+    show_clerk_status('Could not show the conversation', err.message || String(err), { loading: false })
+    return
+  }
+  if (!stale()) await refresh_clerk_message()
+}
+
+// What the scientist set on the Clustergram, to keep when it is drawn again
+// (nothing while there is no Clustergram: its spec's own settings then stand)
+const clustergram_view_settings = () => {
+  const model = state.clustergram_view?.model
+  return model ? { rank_dim: model.get('rank_dim'), viz_mode: model.get('viz_mode') } : {}
+}
+
+// The conversation moves to a window of its own; the views stay here.
+const separate_clerk = async () => {
+  const view = clustergram_view_settings()
+  await api.open_gallery_window({ gallery: 'clerk_atera_kidney_panel', width: 560, height: 940 })
+  await open_clerk_case('views', view)
+}
+
+// ----------------------------------------------------------- live clerk
+
+// Clerk asked live: a pane beside the window's views, in which the scientist
+// asks about what they show. Clerk sees a screenshot and a summary of each
+// view, can look things up (markers, Enrichr, PubMed) and can change the views.
+//
+// Its workflow and model calls run in the app's Clerk host, which reaches
+// Claude through the `claude` command-line tool and the login it has (see
+// clerk_live.mjs, src/clerk_sessions.js and python/clerk_host.py). What the
+// pane shows until that works -- no analysis runtime, no CLI, not signed in --
+// says what to do about it.
+
+// What leaves the computer with a question, said before one is asked. A
+// Landscape is sent as a screenshot and a summary (its camera, the clusters
+// and genes in view); a Clustergram as a summary only (its genes, groups and
+// values): its picture in the conversation is for the scientist.
+const live_notice = () => {
+  const { landscape, clustergram } = live_views()
+  const sent = landscape
+    ? `a screenshot of the Landscape and a summary of what ${clustergram ? 'both views show' : 'it shows'}`
+    : 'a summary of what the Clustergram shows'
+  return `Each question goes to Claude through your own Claude login, with ${sent}, ` +
+    'and counts toward your Claude usage.'
+}
+
+const show_live_notice = () => {
+  const { landscape, clustergram } = live_views()
+  // Not while the views are being drawn again
+  if (state.clerk_live && (landscape || clustergram)) $('clerk_message_text').textContent = live_notice()
+}
+
+// The views Clerk can read and change: those with Celldega's view API
+const live_views = () => {
+  const usable = (view) => (view && typeof view.snapshot === 'function' ? view : null)
+  return { landscape: usable(state.landscape), clustergram: usable(state.clustergram_view) }
+}
+
+// Which data the window shows: a conversation is about that, and ends when
+// the window shows other data. Adding or removing a Clustergram of the same
+// dataset keeps it.
+const view_key = () => {
+  if (state.source) return `dataset:${scope_id_for(state.source) || state.source.label || ''}`
+  const spec = state.clustergram
+  return spec ? `clustergram:${spec.key || spec.url || `${spec.base_url || ''}/${spec.name || ''}`}` : null
+}
+
+const sync_live_clerk = () => {
+  if (state.clerk_live && state.clerk_live.key !== view_key()) close_live_clerk({ redraw: false })
+}
+
+// What the views show, kept across a redraw: a view is built for one size, so
+// a pane that changes width means building it again.
+const capture_view_states = () => {
+  const saved = {}
+  for (const [name, view] of Object.entries(live_views())) {
+    try {
+      if (view?.get_replay_state) saved[name] = view.get_replay_state()
+    } catch {
+      // A view that cannot say what it shows starts over
+    }
+  }
+  return saved
+}
+
+const restore_view_states = async (saved) => {
+  const views = live_views()
+  for (const name of ['clustergram', 'landscape']) {
+    if (!saved[name] || !views[name]?.apply_state) continue
+    // A Clustergram's camera is in pixels of the canvas it was on
+    const { view: _camera, ...settings } = saved[name]
+    try {
+      await views[name].apply_state(name === 'clustergram' ? settings : saved[name])
+    } catch (err) {
+      console.log(`[clerk] the ${name} was drawn again without its earlier state: ${err && err.message}`)
+    }
+  }
+}
+
+// Draw the window's views again at the size their panes have now.
+const redraw_views = async () => {
+  if (state.linked && state.clustergram) {
+    await open_linked_clustergram({ ...state.clustergram, ...clustergram_view_settings() })
+  } else if (state.view === 'cgm_view' && state.clustergram) {
+    await render_clustergram({ ...state.clustergram, ...clustergram_view_settings() })
+  } else if (state.source) {
+    await load_dataset(state.source, { linked: state.linked })
+  }
+}
+
+const redraw_keeping_views = async () => {
+  const saved = capture_view_states()
+  await redraw_views()
+  await restore_view_states(saved)
+}
+
+// The Clerk pane's own buttons: a saved conversation's, or live Clerk's
+const set_clerk_toolbar = (mode) => {
+  const live = mode === 'live'
+  $('btn_clerk_back').hidden = live
+  if (live) $('btn_clerk_separate').hidden = true
+  $('btn_clerk_close').hidden = !live
+  $('btn_clerk_stop').hidden = true
+  $('btn_clerk_new').hidden = true
+  for (const id of ['btn_clerk', 'btn_cgm_ask_clerk']) $(id).setAttribute('aria-pressed', String(live))
+}
+
+const sync_clerk_buttons = () => {
+  const panel = state.clerk_live?.panel
+  if (!panel) return
+  $('btn_clerk_stop').hidden = !panel.is_pending()
+  $('btn_clerk_new').hidden = panel.is_pending() || !panel.has_messages()
+}
+
+const clerk_panel_height = () => Math.max(320, Math.floor($('clerk_scroll').getBoundingClientRect().height))
+
+// What stands between the scientist and asking, if anything.
+const show_live_status = () => {
+  const live = state.clerk_live
+  if (!live) return
+  const status = live.status
+  if (!status || status.state === 'starting') {
+    // A host started again after a Stop does not cover the conversation
+    if (!live.was_ready) show_clerk_status('Starting Clerk…', 'Loading Celldega in the analysis runtime')
+    return
+  }
+  if (status.state === 'no_runtime') {
+    return show_clerk_status('Clerk needs the analysis runtime',
+      'Clerk runs in Python with Celldega: the runtime the Clustergram and conversion features use. ' +
+      'Set it up, then check again.', { loading: false, actions: ['runtime', 'retry'] })
+  }
+  if (status.state !== 'ready') {
+    // Most often the runtime's doing (a Celldega too old to have Clerk, say)
+    return show_clerk_status('Clerk could not start', status.error || 'Its process ended.',
+      { loading: false, actions: ['runtime', 'retry'] })
+  }
+  const claude = status.claude || {}
+  if (!claude.available) {
+    return show_clerk_status('Claude Code was not found', [
+      'Clerk asks Claude through Claude Code’s command-line tool and the login it has, so it needs no ' +
+      'API key. Install Claude Code, run ', { code: 'claude' }, ' once in a terminal to sign in, then check again.',
+    ], { loading: false, actions: ['install', 'retry'] })
+  }
+  if (!claude.logged_in) {
+    return show_clerk_status('Sign in to Claude', [
+      'Open a terminal, run ', { code: 'claude auth login' }, ' and sign in through the page it opens, ' +
+      'then check again. The login stays with Claude Code: the app never sees or stores it.',
+    ], { loading: false, actions: ['retry'] })
+  }
+  live.was_ready = true
+  $('clerk_status').hidden = true
+}
+
+// A question waits for a host that is starting: when Clerk is opened, and
+// again after a Stop, which ends the host and starts another.
+const host_settled = async (live) => {
+  while (state.clerk_live === live && (!live.status || live.status.state === 'starting')) {
+    await new Promise((resolve) => live.waiting.push(resolve))
+  }
+}
+
+const settle_host = (live) => {
+  for (const resolve of live.waiting.splice(0)) resolve()
+}
+
+// The host's own events for this window (see src/clerk_sessions.js).
+const on_clerk_event = (event) => {
+  const live = state.clerk_live
+  if (!live) {
+    // A host whose pane has closed still gets its answer, so its question ends
+    if (event.type === 'request') {
+      api.clerk.reply({ session: event.session, id: event.id, error: 'Clerk was closed' }).catch(() => {})
+    }
+    return
+  }
+  if (event.type === 'status') {
+    live.status = event
+    if (event.state !== 'starting') settle_host(live)
+    show_live_status()
+    return
+  }
+  if (event.type === 'exit') {
+    live.status = { state: 'failed', error: event.error || 'Its process ended unexpectedly.' }
+    settle_host(live)
+  }
+  live.panel?.deliver(event)
+  if (event.type === 'exit') show_live_status()
+  sync_clerk_buttons()
+}
+
+// Start this window's host, or start it again. Resolves once it has said
+// whether it is ready.
+const start_clerk_host = async (live, { restart = false } = {}) => {
+  live.status = null
+  if (restart) {
+    live.was_ready = false
+    await api.clerk.close()
+  }
+  show_live_status()
+  const status = await api.clerk.start()
+  if (state.clerk_live !== live) return
+  // The answer to start says as much as its first event does
+  if (!live.status || status.state !== 'starting') {
+    live.status = status
+    if (status.state !== 'starting') settle_host(live)
+    show_live_status()
+  }
+}
+
+const open_live_clerk = async () => {
+  if (state.clerk_live || state.clerk_layout || !CLERK_HOSTS.includes(state.view)) return
+  const live = state.clerk_live = {
+    panel: null,
+    status: null,
+    key: view_key(),
+    was_ready: false,
+    // Questions waiting for the host to have started
+    waiting: [],
+  }
+  set_clerk_toolbar('live')
+  $('clerk_label').textContent = 'Clerk'
+  $('clerk_detail').textContent = 'asks Claude about these views'
+  set_pills('clerk_pills', [])
+  show_live_notice()
+  $('btn_clerk_views').hidden = true
+  $('clerk_message').hidden = false
+  $('clerk_panel').replaceChildren()
+
+  // Python takes a few seconds to load Celldega: begun now, while the views
+  // are drawn again beside the new pane
+  const starting = start_clerk_host(live)
+  const saved = capture_view_states()
+  show_view(state.view)
+  await redraw_views()
+  if (state.clerk_live !== live) return
+  await restore_view_states(saved)
+  if (state.clerk_live !== live) return
+
+  let celldega_version = ''
+  try { celldega_version = (await api.get_versions()).celldega_js || '' } catch { /* only for a saved file */ }
+  const panel = await create_live_clerk({
+    celldega,
+    el: $('clerk_panel'),
+    api: {
+      ...api.clerk,
+      // A question asked while the host starts (again) waits for it
+      ask: async (payload) => { await host_settled(live); return api.clerk.ask(payload) },
+      resume: async (payload) => { await host_settled(live); return api.clerk.resume(payload) },
+      reset: async () => { await host_settled(live); return api.clerk.reset() },
+    },
+    get_views: live_views,
+    height: clerk_panel_height(),
+    celldega_version,
+    on_change: (what) => {
+      sync_clerk_buttons()
+      // A question that failed for want of a login: the host is asked again,
+      // and the pane then says how to sign in
+      if (what === 'login') api.clerk.refresh()
+    },
+  })
+  if (state.clerk_live !== live) { panel.finalize(); return }
+  live.panel = panel
+  panel.model.on('change:messages', sync_clerk_buttons)
+  await starting
+}
+
+// `redraw: false` when the caller is about to draw the views itself.
+const close_live_clerk = async ({ redraw = true } = {}) => {
+  const live = state.clerk_live
+  if (!live) return
+  state.clerk_live = null
+  settle_host(live)
+  live.panel?.finalize()
+  api.clerk.close().catch(() => {})
+  $('clerk_panel').replaceChildren()
+  $('clerk_message').hidden = true
+  $('clerk_status').hidden = true
+  set_clerk_toolbar('saved')
+  if (!redraw) {
+    if (CLERK_HOSTS.includes(state.view)) show_view(state.view)
+    return
+  }
+  const saved = capture_view_states()
+  show_view(state.view)
+  await redraw_views()
+  await restore_view_states(saved)
+}
+
+const toggle_live_clerk = () => (state.clerk_live ? close_live_clerk() : open_live_clerk())
+
+// "Check again": after the scientist set up the runtime, installed Claude
+// Code or signed in.
+const retry_live_clerk = async () => {
+  const live = state.clerk_live
+  if (!live) return
+  const signed_out = live.status?.state === 'ready' && live.status.claude?.available
+  // Whether it is signed in, the running host can find out; anything else
+  // (a runtime, a CLI installed since) needs a host started afresh
+  if (signed_out) {
+    show_clerk_status('Checking…')
+    await api.clerk.refresh()
+  } else {
+    await start_clerk_host(live, { restart: true })
+  }
+}
+
 // ------------------------------------------------------------ status ui
 
 const show_status = (text, sub = '', { spinner = true, dismissable = false } = {}) => {
@@ -1150,6 +1707,8 @@ const show_start = () => {
   state.clustergram_view?.finalize?.()
   state.clustergram_view = null
   state.clustergram = null
+  close_live_clerk({ redraw: false })
+  teardown_clerk()
   render_saved_clustergrams()
   // An attached AnnData belongs to the dataset it was attached to
   state.anndata = null
@@ -1159,6 +1718,8 @@ const show_start = () => {
     view_type: null,
     label: null,
     scope_id: null,
+    // Or a window reloaded on its start screen would reopen its last example
+    gallery: null,
   })
 }
 
@@ -1167,18 +1728,12 @@ const show_viewer = (source) => {
   show_view(state.linked ? 'linked_view' : 'viewer')
   $('viewer_label').textContent = source.label
   $('viewer_detail').textContent = source.detail
-  $('viewer_pills').innerHTML = ''
+  // A saved Clerk conversation has the Clerk pane already
+  $('btn_clerk').hidden = Boolean(state.clerk_layout)
+  set_pills('viewer_pills', [])
 }
 
-const set_viewer_pills = (items) => {
-  $('viewer_pills').innerHTML = ''
-  for (const text of items) {
-    const pill = document.createElement('span')
-    pill.className = 'pill'
-    pill.textContent = text
-    $('viewer_pills').appendChild(pill)
-  }
-}
+const set_viewer_pills = (items) => set_pills('viewer_pills', items)
 
 const teardown_viewer = () => {
   state.unlink_model?.()
@@ -1196,6 +1751,7 @@ const teardown_viewer = () => {
   if (state.yearbook) state.yearbook.finalize?.()
   state.yearbook = null
   $('landscape').innerHTML = ''
+  connect_views()
 }
 
 // ------------------------------------------------------------- load flow
@@ -1207,34 +1763,45 @@ const load_dataset = async (source, { linked = false } = {}) => {
     state.clustergram = null
     state.matrix_render_id = (state.matrix_render_id || 0) + 1
   }
+  // A dataset opened on its own replaces a Clerk case and its conversation
+  if (!linked) teardown_clerk()
   state.linked = linked
   state.source = source
+  // A live Clerk conversation about other data ends before this one is laid out
+  sync_live_clerk()
   show_viewer(source)
   teardown_viewer()
   show_status('Loading dataset…', source.detail)
 
   state.scope_id = scope_id_for(source)
   if (source.landscape_options) {
+    // These examples take no AnnData, so its buttons are gone from the start
+    $('btn_attach_anndata').hidden = true
+    $('btn_clustergram').hidden = true
+    $('color_by_wrap').hidden = true
     try {
+      const width = $('landscape').clientWidth
+      const height = Math.max(300, $('landscape').clientHeight - 100)
       const landscape = await celldega.landscape($('landscape'), {
         ...source.landscape_options,
-        width: $('landscape').clientWidth,
-        height: Math.max(300, $('landscape').clientHeight - 100),
+        // An example that names its extent opens on the whole of it
+        ...fit_view(source.fit, width, height),
+        width,
+        height,
       })
       if (state.source !== source) { landscape.finalize?.(); return }
       state.landscape = landscape
       state.cleanup = landscape
+      connect_views()
       hide_status()
-      set_viewer_pills(['Single-cell UMAP', 'Streamed from Hugging Face'])
-      $('btn_attach_anndata').hidden = true
-      $('btn_clustergram').hidden = true
+      set_viewer_pills(source.pills || ['Single-cell UMAP', 'Streamed from Hugging Face'])
       await api.obs_app.set_window(window_id, {
         title: `${source.label} — Celldega`, view_type: state.linked ? 'linked' : 'gallery',
         scope_id: state.scope_id, gallery: state.gallery,
       })
     } catch (err) {
       if (state.source !== source) return
-      show_status('Could not load the atlas', err.message, { spinner: false, dismissable: true })
+      show_status(`Could not load ${source.label || 'the atlas'}`, err.message, { spinner: false, dismissable: true })
     }
     return
   }
@@ -1692,7 +2259,14 @@ const make_card = ({ name, detail, meta, on_click, on_secondary, secondary_label
 const open_gallery_demo = async (id) => {
   show_start()
   state.gallery = id
-  if (id === 'tabula_sapiens_linked') {
+  // Said before anything loads: a window reloaded while its example is still
+  // loading opens that example again, not the start screen
+  api.obs_app.set_window(window_id, { view_type: 'gallery', gallery: id })
+  if (id in CLERK_LAYOUTS) {
+    await open_clerk_case(CLERK_LAYOUTS[id])
+  } else if (id === 'crc_group_landscape') {
+    await load_dataset(crc_group_landscape)
+  } else if (id === 'tabula_sapiens_linked') {
     await open_linked_clustergram(tabula_clustergram)
   } else {
     await load_dataset({ kind: 'demo', label: 'Tabula Sapiens',
@@ -1701,19 +2275,43 @@ const open_gallery_demo = async (id) => {
   }
 }
 
+// An example's other way of opening. A Clerk case keeps its views here and
+// puts the conversation in a window of its own; anything else opens whole in a
+// new window.
+const open_gallery_separate = async (id) => {
+  if (CLERK_LAYOUTS[id] === 'merged') {
+    show_start()
+    // This window declares the case before the other one looks for its views
+    const views = open_clerk_case('views')
+    await api.open_gallery_window({ gallery: 'clerk_atera_kidney_panel', width: 560, height: 940 })
+    await views
+  } else {
+    await api.open_gallery_window({ gallery: id })
+  }
+}
+
+const open_demo = (demo) => demo.gallery_id
+  ? open_gallery_demo(demo.gallery_id)
+  : open_remote_url(demo.base_url, demo.label, demo.detail, 'demo')
+
 const render_demos = async () => {
   const demos = await api.get_demo_datasets()
   const grid = $('demos_grid')
   grid.innerHTML = ''
+  // The dataset the guided demo tours, for opening it at full size afterwards
+  state.default_demo = demos.find((demo) => demo.is_default) || null
   for (const demo of demos) {
     grid.appendChild(
       make_card({
         name: demo.label,
         detail: demo.detail,
-        meta: demo.gallery_id ? 'Streamed from Hugging Face · no Python'
-          : demo.is_default ? 'Suggested · streamed from GitHub' : 'Streamed from GitHub',
-        on_click: () => demo.gallery_id ? open_gallery_demo(demo.gallery_id)
-          : open_remote_url(demo.base_url, demo.label, demo.detail, 'demo'),
+        meta: demo.meta || (demo.gallery_id ? 'Streamed from Hugging Face · no Python'
+          : demo.is_default ? 'Suggested · streamed from GitHub' : 'Streamed from GitHub'),
+        on_click: () => open_demo(demo),
+        ...(demo.separate_label ? {
+          secondary_label: demo.separate_label,
+          on_secondary: () => open_gallery_separate(demo.gallery_id),
+        } : {}),
       })
     )
   }
@@ -1759,14 +2357,33 @@ const render_recents = async () => {
 // ---------------------------------------------------------------- events
 
 const handle_resize = () => {
+  // A Clerk case is drawn again as a whole: its panes share the window, and
+  // the conversation's panel has a height in pixels too.
+  if (state.clerk_layout) {
+    clearTimeout(state.resize_timer)
+    state.resize_timer = setTimeout(
+      () => open_clerk_case(state.clerk_layout, clustergram_view_settings()), 400)
+    return
+  }
+
+  // Beside Clerk asked live, the views keep what they show: the conversation
+  // is about that, and Clerk may have set it up
+  if (state.clerk_live) {
+    clearTimeout(state.resize_timer)
+    state.resize_timer = setTimeout(async () => {
+      // The panel first: it is drawn at once, and a view may take seconds
+      await state.clerk_live?.panel?.resize(clerk_panel_height())
+      await redraw_keeping_views()
+    }, 400)
+    return
+  }
+
   // A Clustergram redraws from its saved Matrix, so this costs a
   // re-render but no recomputation.
   if (!$('cgm_view').hidden && state.clustergram) {
     clearTimeout(state.resize_timer)
     state.resize_timer = setTimeout(async () => {
-      const spec = { ...state.clustergram,
-        rank_dim: state.clustergram_view?.model?.get('rank_dim'),
-        viz_mode: state.clustergram_view?.model?.get('viz_mode') }
+      const spec = { ...state.clustergram, ...clustergram_view_settings() }
       if (state.linked) await open_linked_clustergram(spec)
       else await render_clustergram(spec)
     }, 400)
@@ -1793,16 +2410,15 @@ const wire_events = () => {
   $('btn_cgm_back').addEventListener('click', show_start)
   $('btn_cgm_link').addEventListener('click', () => open_linked_clustergram(state.clustergram))
   $('btn_cgm_separate').addEventListener('click', async () => {
-    await api.open_clustergram_window({ ...state.clustergram,
-      rank_dim: state.clustergram_view?.model?.get('rank_dim'),
-      viz_mode: state.clustergram_view?.model?.get('viz_mode') })
+    await api.open_clustergram_window({ ...state.clustergram, ...clustergram_view_settings() })
     state.unlink_model?.()
     state.unlink_model = null
     state.clustergram_view?.finalize?.()
     state.clustergram_view = null
     state.clustergram = null
     state.linked = false
-    if (state.source.landscape_options) state.gallery = 'tabula_sapiens'
+    // The Landscape left here is an example of its own, where there is one
+    if (state.source.landscape_options) state.gallery = state.source.gallery_alone || null
     await load_dataset(state.source)
   })
   $('btn_cgm_export').addEventListener('click', async () => {
@@ -1814,6 +2430,37 @@ const wire_events = () => {
   })
   $('btn_make_degafiles').addEventListener('click', open_convert_modal)
   $('btn_back').addEventListener('click', show_start)
+
+  $('btn_clerk_back').addEventListener('click', show_start)
+  $('btn_clerk_separate').addEventListener('click', separate_clerk)
+  $('btn_cgm_clerk').addEventListener('click', () => open_clerk_case('merged', clustergram_view_settings()))
+  $('btn_clerk_views').addEventListener('click', () =>
+    api.open_gallery_window({ gallery: 'clerk_atera_kidney_views' }))
+
+  // Clerk asked live
+  $('btn_clerk').addEventListener('click', toggle_live_clerk)
+  $('btn_cgm_ask_clerk').addEventListener('click', toggle_live_clerk)
+  $('btn_clerk_close').addEventListener('click', () => close_live_clerk())
+  $('btn_clerk_stop').addEventListener('click', () => api.clerk.stop())
+  $('btn_clerk_new').addEventListener('click', () => {
+    state.clerk_live?.panel?.clear()
+    sync_clerk_buttons()
+  })
+  $('btn_clerk_runtime').addEventListener('click', open_runtime_modal)
+  $('btn_clerk_install').addEventListener('click', () => api.open_external('https://claude.com/claude-code'))
+  $('btn_clerk_retry').addEventListener('click', retry_live_clerk)
+  api.clerk.on_event(on_clerk_event)
+
+  state.guided_demo = create_guided_demo({
+    poster: $('btn_demo_play'),
+    view: $('demo_view'),
+    status: $('demo_status'),
+    on_change: (live) => { $('btn_demo_open').hidden = !live },
+  })
+  $('btn_demo_play').addEventListener('click', () => state.guided_demo.play())
+  $('btn_demo_open').addEventListener('click', () => {
+    if (state.default_demo) open_demo(state.default_demo)
+  })
 
   $('remote_url').addEventListener('input', queue_validation)
   $('btn_browse_dataset').addEventListener('click', browse_dataset_folder)
@@ -1941,12 +2588,20 @@ const wire_events = () => {
   // linking, and eventually a Jupyter bridge, without any window referencing
   // another. Nothing subscribes yet -- there is only one view type.
   api.obs_app.on_change((change) => {
-    if (change.type !== 'channel') return
+    // A conversation in a window of its own says so when its views are gone
+    if (change.type !== 'channel') {
+      if (state.clerk_layout === 'panel') refresh_clerk_message()
+      return
+    }
     if (change.origin_window_id === window_id) return // ignore our own echo
     if (!state.scope_id || change.scope_id !== state.scope_id) return // different data
-    if (change.channel !== 'selection' || !change.value) return
+    if (!change.value) return
 
-    apply_selection(change.value)
+    // A Clerk conversation in another window asking this window's views, and
+    // their answers on the way back (clerk_case.mjs)
+    if (change.channel === REQUEST_CHANNEL) state.views_link?.deliver(change.value)
+    else if (change.channel === RESULT_CHANNEL) state.clerk_link?.deliver(change.value)
+    else if (change.channel === 'selection') apply_selection(change.value)
   })
 }
 
@@ -1969,15 +2624,22 @@ const init = async () => {
 
   // Test hook, opt-in via ?dev=1 on the window URL. Not reachable in normal use.
   if (new URLSearchParams(location.search).get('dev') === '1') {
-    window.__dev = { state, form, attach_anndata_path, apply_color_by, build_meta_from_column, open_gallery_demo, render_clustergram, open_linked_clustergram, show_start, apply_selection, generate_clustergram }
+    window.__dev = { state, form, attach_anndata_path, apply_color_by, build_meta_from_column, open_gallery_demo, open_gallery_separate, open_clerk_case, open_live_clerk, close_live_clerk, live_views, render_clustergram, open_linked_clustergram, show_start, apply_selection, generate_clustergram }
   }
 
   wire_events()
+  // A page loaded again has no Clerk pane: a host left from before it goes
+  api.clerk.close().catch(() => {})
 
   // A window opened to show a Clustergram is told so through its own obs_app
   // state, set by main before the page loaded. Reading it here is what lets a
   // second window render something entirely different from the first.
   const own_state = await api.obs_app.get_window(window_id)
+  // A Clerk case is more than its linked views, so it reopens as the example
+  if (own_state?.view_type && own_state.gallery in CLERK_LAYOUTS) {
+    await open_gallery_demo(own_state.gallery)
+    return
+  }
   if (own_state?.view_type === 'linked' && own_state.clustergram) {
     await open_linked_clustergram(own_state.clustergram)
     return

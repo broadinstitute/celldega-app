@@ -1,5 +1,8 @@
 // Run with `npm run screenshots`. Captures real Electron views using public
 // gallery data and an isolated temporary profile; no Python is needed.
+//
+// `npm run demo-poster` takes one picture instead: the one the start screen
+// shows before its guided demo is played (src/renderer/demo_poster.jpg).
 const { app, BrowserWindow } = require('electron')
 const fs = require('node:fs/promises')
 const fsSync = require('node:fs')
@@ -8,8 +11,10 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
 const root = path.resolve(__dirname, '..')
+const pkg = require('../package.json')
 const outputArg = process.argv.find((value) => value.startsWith('--screenshot-output='))
 const output = path.resolve(outputArg?.slice('--screenshot-output='.length) || path.join(root, 'docs', 'screenshots'))
+const posterOnly = process.argv.includes('--demo-poster')
 const profile = fsSync.mkdtempSync(path.join(os.tmpdir(), 'celldega-screenshots-'))
 process.env.CELLDEGA_USER_DATA = profile
 delete process.env.CELLDEGA_JS
@@ -55,12 +60,45 @@ const capture = async (win, filename, description) => {
   console.log(`[screenshots] ${filename} (${size.width} × ${size.height})`)
 }
 
+// The guided demo's Landscape as the demo finds it, with no demo over it. At
+// this window size it is the width the start screen gives it (1014 px), so the
+// picture and the live view that replaces it line up.
+const capture_demo_poster = async (win) => {
+  await evaluate(win, `(async () => {
+    const { atera_kidney_landscape } = await import('./docs_demo/atera_kidney_landscape.js')
+    const view = document.getElementById('demo_view')
+    document.getElementById('btn_demo_play').hidden = true
+    view.hidden = false
+    await atera_kidney_landscape(view, { height: 450 })
+    view.scrollIntoView({ block: 'center' })
+  })()`)
+  win.show()
+  win.focus()
+  // Image tiles and cells keep arriving after the Landscape resolves
+  await wait(10000)
+  const box = await evaluate(win, `(() => {
+    const r = document.getElementById('demo_view').getBoundingClientRect()
+    return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
+  })()`)
+  const picture = await win.webContents.capturePage(box)
+  const file = path.join(root, 'src', 'renderer', 'demo_poster.jpg')
+  await fs.writeFile(file, picture.toJPEG(80))
+  const size = picture.getSize()
+  console.log(`[screenshots] ${path.relative(root, file)} (${size.width} × ${size.height}; shown at ${box.width} × ${box.height})`)
+}
+
 const run = async () => {
-  await fs.mkdir(output, { recursive: true })
   const win = await firstWindow
   await ready(win)
-  await until(win, "document.querySelectorAll('#demos_grid .card').length >= 9 && document.getElementById('pill_celldega').textContent.includes('0.28.0')", 'gallery and version labels')
-  await capture(win, 'gallery.png', 'Start screen with Atera Kidney first and Tabula Sapiens examples last.')
+  if (posterOnly) {
+    await until(win, "document.querySelectorAll('#demos_grid .card').length >= 9", 'start screen')
+    await capture_demo_poster(win)
+    return
+  }
+  await fs.mkdir(output, { recursive: true })
+  // The pinned version, rather than a literal that every upgrade has to find
+  await until(win, `document.querySelectorAll('#demos_grid .card').length >= 9 && document.getElementById('pill_celldega').textContent.includes(${JSON.stringify(pkg.dependencies.celldega)})`, 'gallery and version labels')
+  await capture(win, 'gallery.png', 'Start screen: the guided demo of the Atera Kidney Landscape, above the example datasets.')
 
   await evaluate(win, "document.getElementById('btn_open_dataset').click()")
   await capture(win, 'open-dataset.png', 'Open Dataset form for a local folder or remote URL, with an optional AnnData attachment.')
@@ -89,7 +127,6 @@ const run = async () => {
   try {
     revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
   } catch { /* Capturing a source archive does not require Git. */ }
-  const pkg = require('../package.json')
   await fs.writeFile(path.join(output, 'manifest.json'), JSON.stringify({
     captured_at: new Date().toISOString(),
     app_version: pkg.version,
